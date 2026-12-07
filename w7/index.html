@@ -21,7 +21,7 @@
     /* 韓系奶油極簡風色系變數 */
     :root {
       --bg-cream: #FAF6F0;
-      --bg-card: rgba(255, 253, 249, 0.92);
+      --bg-card: rgba(255, 253, 249, 0.94);
       --border-latte: #EAE0D5;
       --text-cocoa: #4A403A;
       --text-muted: #8C7E74;
@@ -134,7 +134,7 @@
       box-shadow: 0 2px 6px rgba(255, 90, 95, 0.45);
     }
 
-    /* 目前選取位置圖釘（水滴呼吸燈） */
+    /* 目前選取位置圖釘（呼吸燈） */
     .current-loc-dot {
       width: 22px;
       height: 22px;
@@ -148,6 +148,11 @@
       0% { box-shadow: 0 0 0 0 rgba(181, 146, 230, 0.6), 0 4px 10px rgba(0, 0, 0, 0.2); }
       70% { box-shadow: 0 0 0 14px rgba(181, 146, 230, 0), 0 4px 10px rgba(0, 0, 0, 0.2); }
       100% { box-shadow: 0 0 0 0 rgba(181, 146, 230, 0), 0 4px 10px rgba(0, 0, 0, 0.2); }
+    }
+
+    /* 前鏡頭鏡像翻轉效果 */
+    .mirror-video {
+      transform: scaleX(-1);
     }
 
     /* 自訂 Leaflet Popup 奶油風外觀 */
@@ -252,7 +257,7 @@
         <span>重新定位</span>
       </button>
 
-      <!-- 在此地自拍打卡按鈕 -->
+      <!-- 在此地自拍打卡按鈕（優先直接啟動網頁內前鏡頭，不跳出二選一選單） -->
       <button
         id="cameraTriggerBtn"
         type="button"
@@ -262,7 +267,7 @@
         <span>在此地自拍打卡</span>
       </button>
 
-      <!-- 隱藏的前鏡頭相機 Input -->
+      <!-- 隱藏的原生檔案相機 Input（作為無權限或無鏡頭時的備援） -->
       <input
         id="selfieInput"
         type="file"
@@ -319,6 +324,43 @@
           進入美食地圖 ✨
         </button>
       </form>
+    </div>
+  </div>
+
+  <!-- 內建即時前鏡頭自拍 Modal（直接開啟前鏡頭，避免手機系統跳出拍照/相簿二選一） -->
+  <div id="liveCameraModal" class="hidden fixed inset-0 z-50 bg-[#4A403A]/75 backdrop-blur-md flex items-center justify-center p-5">
+    <div class="bg-[#FFFDF9] border border-[#EAE0D5] w-full max-w-sm rounded-[28px] p-5 shadow-2xl">
+      <div class="flex items-center justify-between mb-3">
+        <h3 class="text-base font-bold text-[#4A403A]">📸 前鏡頭即時自拍</h3>
+        <button id="closeLiveCameraBtn" type="button" class="text-xs text-[#8C7E74] hover:text-[#4A403A] px-2 py-1">
+          ✕ 關閉
+        </button>
+      </div>
+
+      <div class="relative w-full aspect-square rounded-2xl overflow-hidden bg-[#2A2421] border border-[#EAE0D5] mb-4">
+        <video id="cameraVideo" autoplay playsinline muted class="w-full h-full object-cover mirror-video"></video>
+        <div class="absolute bottom-2.5 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-[#4A403A]/65 text-white text-[11px] backdrop-blur-xs whitespace-nowrap">
+          對準美食與自己，按下快門自拍！
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2.5">
+        <button
+          id="fallbackUploadBtn"
+          type="button"
+          class="px-3.5 py-3.5 rounded-2xl bg-[#F5EFE6] text-[#6E5F55] text-xs font-bold hover:bg-[#EBE2D5] transition shrink-0"
+        >
+          改選檔案
+        </button>
+        <button
+          id="shutterBtn"
+          type="button"
+          class="btn-macaron flex-1 py-3.5 rounded-2xl text-sm font-bold flex items-center justify-center gap-1.5"
+        >
+          <span>⚪</span>
+          <span>按下快門拍照</span>
+        </button>
+      </div>
     </div>
   </div>
 
@@ -386,13 +428,14 @@
 
     let currentUserName = "";
     let currentRoomCode = "";
-    // 預設座標（台灣高雄/校園常見中心點，取得 GPS 後會自動更新）
+    // 預設座標（取得 GPS 後會自動更新）
     let currentLat = 22.7654;
     let currentLng = 120.3712;
 
     let compressedBase64 = "";
     let syncIntervalId = null;
     let lastPinsSignature = "";
+    let cameraStream = null;
 
     // 追蹤目前開啟中的 Popup 與自動輪播計時器
     let activePopupInterval = null;
@@ -463,7 +506,6 @@
           await navigator.clipboard.writeText(shareUrl);
           showToast("已複製房間邀請連結，快傳給好友吧！📋");
         } catch (err) {
-          // 備用複製方式
           const tempInput = document.createElement("input");
           tempInput.value = shareUrl;
           document.body.appendChild(tempInput);
@@ -479,14 +521,30 @@
         locateUserGPS(true);
       });
 
-      // 觸發前鏡頭自拍
+      // 觸發自拍打卡：優先直接開啟網頁內建前鏡頭（不跳出系統二選一）
       const selfieInput = document.getElementById("selfieInput");
       document.getElementById("cameraTriggerBtn").addEventListener("click", () => {
+        openDirectFrontCamera();
+      });
+
+      // 網頁內建相機按鈕：關閉 / 改選檔案 / 按下快門
+      document.getElementById("closeLiveCameraBtn").addEventListener("click", () => {
+        stopCameraStream();
+        document.getElementById("liveCameraModal").classList.add("hidden");
+      });
+
+      document.getElementById("fallbackUploadBtn").addEventListener("click", () => {
+        stopCameraStream();
+        document.getElementById("liveCameraModal").classList.add("hidden");
         selfieInput.value = "";
         selfieInput.click();
       });
 
-      // 選取或拍完照片後進行 Canvas 壓縮
+      document.getElementById("shutterBtn").addEventListener("click", () => {
+        captureFromLiveVideo(800, 0.75);
+      });
+
+      // 備援原生檔案輸入框選取照片後進行 Canvas 壓縮
       selfieInput.addEventListener("change", async (e) => {
         const file = e.target.files && e.target.files[0];
         if (!file) return;
@@ -494,11 +552,7 @@
         showToast("正在處理美照...");
         try {
           compressedBase64 = await compressImageToBase64(file, 800, 0.75);
-          document.getElementById("previewImage").src = compressedBase64;
-          document.getElementById("previewCoordTag").textContent =
-            `📍 ${currentLat.toFixed(5)}, ${currentLng.toFixed(5)}`;
-          document.getElementById("inputCaption").value = "";
-          document.getElementById("previewModal").classList.remove("hidden");
+          openPreviewModal(compressedBase64);
         } catch (err) {
           console.error(err);
           showToast("照片讀取失敗，請再試一次");
@@ -513,11 +567,99 @@
 
       document.getElementById("retakeBtn").addEventListener("click", () => {
         document.getElementById("previewModal").classList.add("hidden");
-        selfieInput.value = "";
-        selfieInput.click();
+        openDirectFrontCamera();
       });
 
       document.getElementById("publishBtn").addEventListener("click", submitCheckin);
+    }
+
+    // =========================================================================
+    // 直接開啟前鏡頭即時視訊流（徹底避免手機重複跳出拍照/相簿二選一）
+    // =========================================================================
+    async function openDirectFrontCamera() {
+      const selfieInput = document.getElementById("selfieInput");
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        selfieInput.value = "";
+        selfieInput.click();
+        return;
+      }
+
+      try {
+        stopCameraStream();
+        cameraStream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: "user",
+            width: { ideal: 1080 },
+            height: { ideal: 1080 }
+          },
+          audio: false
+        });
+
+        const videoEl = document.getElementById("cameraVideo");
+        videoEl.srcObject = cameraStream;
+        await videoEl.play();
+        document.getElementById("liveCameraModal").classList.remove("hidden");
+      } catch (err) {
+        console.warn("無法直接開啟網頁相機，切換為系統相機輸入:", err);
+        selfieInput.value = "";
+        selfieInput.click();
+      }
+    }
+
+    function stopCameraStream() {
+      if (cameraStream) {
+        cameraStream.getTracks().forEach((track) => track.stop());
+        cameraStream = null;
+      }
+      const videoEl = document.getElementById("cameraVideo");
+      if (videoEl) {
+        videoEl.srcObject = null;
+      }
+    }
+
+    // 從即時前鏡頭擷取畫面並等比例縮放至最大邊長 800px、JPEG 品質 0.75
+    function captureFromLiveVideo(maxSide = 800, quality = 0.75) {
+      const videoEl = document.getElementById("cameraVideo");
+      if (!videoEl || !videoEl.videoWidth || !videoEl.videoHeight) return;
+
+      let width = videoEl.videoWidth;
+      let height = videoEl.videoHeight;
+
+      if (width > height) {
+        if (width > maxSide) {
+          height = Math.round((height * maxSide) / width);
+          width = maxSide;
+        }
+      } else {
+        if (height > maxSide) {
+          width = Math.round((width * maxSide) / height);
+          height = maxSide;
+        }
+      }
+
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+
+      const ctx = canvas.getContext("2d");
+      // 鏡像翻轉繪製，讓拍出來的自拍與預覽方向一致
+      ctx.translate(width, 0);
+      ctx.scale(-1, 1);
+      ctx.drawImage(videoEl, 0, 0, width, height);
+
+      compressedBase64 = canvas.toDataURL("image/jpeg", quality);
+
+      stopCameraStream();
+      document.getElementById("liveCameraModal").classList.add("hidden");
+      openPreviewModal(compressedBase64);
+    }
+
+    function openPreviewModal(base64Str) {
+      document.getElementById("previewImage").src = base64Str;
+      document.getElementById("previewCoordTag").textContent =
+        `📍 ${currentLat.toFixed(5)}, ${currentLng.toFixed(5)}`;
+      document.getElementById("inputCaption").value = "";
+      document.getElementById("previewModal").classList.remove("hidden");
     }
 
     // =========================================================================
@@ -596,7 +738,7 @@
       );
     }
 
-    // 更新使用者當前座標紅/紫點標記
+    // 更新使用者當前座標呼吸燈標記
     function updateUserPositionMarker(lat, lng, pan = false) {
       if (!map) return;
 
@@ -695,7 +837,6 @@
           document.getElementById("previewModal").classList.add("hidden");
           compressedBase64 = "";
           showToast("自拍打卡發佈成功！🎉");
-          // 強制重置簽名並立即重新抓取最新圖釘
           lastPinsSignature = "";
           await fetchAndRenderPins();
         } else {
@@ -736,7 +877,7 @@
 
     // 計算兩組經緯度之間的公尺距離（Haversine 公式）
     function getDistanceMeters(lat1, lng1, lat2, lng2) {
-      const R = 6371000; // 地球半徑（公尺）
+      const R = 6371000;
       const toRad = (deg) => (deg * Math.PI) / 180;
       const dLat = toRad(lat2 - lat1);
       const dLng = toRad(lng2 - lng1);
@@ -750,7 +891,6 @@
 
     // 將距離 50 公尺內的打卡點自動合併為同一組圖釘
     function clusterPinsWithin50m(pins) {
-      // 依照時間順序由新到舊排列，讓最新自拍作為封面大頭貼
       const sortedPins = [...pins].reverse();
       const clusters = [];
 
@@ -792,7 +932,6 @@
         const latestItem = cluster.items[0];
         const totalCount = cluster.items.length;
 
-        // 若超過 1 張，右上角顯示總張數紅色徽章
         const badgeHtml = totalCount > 1
           ? `<div class="selfie-pin-badge">${totalCount}</div>`
           : "";
@@ -818,7 +957,6 @@
           zIndexOffset: 1000
         }).addTo(pinsLayerGroup);
 
-        // 建立專屬 Leaflet Popup 實例
         const popup = L.popup({
           maxWidth: 280,
           minWidth: 268,
@@ -828,7 +966,6 @@
 
         marker.bindPopup(popup);
 
-        // 監聽圖釘點擊開啟氣泡事件
         marker.on("popupopen", () => {
           setupClusterPopupCarousel(popup, cluster);
         });
@@ -845,14 +982,11 @@
       const items = cluster.items;
       let currentIndex = 0;
 
-      // 建立專屬渲染函式，每次切換都透過 popup.setContent() 更新真實 DOM 節點
       const renderSlideContent = () => {
         const item = items[currentIndex];
 
-        // 外層容器
         const container = document.createElement("div");
         container.className = "bg-[#FFFDF9] text-[#4A403A] select-none";
-        // 嚴格要求：阻擋點擊穿透至地圖底圖
         L.DomEvent.disableClickPropagation(container);
         L.DomEvent.disableScrollPropagation(container);
 
@@ -866,7 +1000,6 @@
         img.className = "w-full h-full object-cover";
         imgWrapper.appendChild(img);
 
-        // 若有多張照片，顯示右上角頁碼指示膠囊（例如 1 / 3）
         if (items.length > 1) {
           const counterBadge = document.createElement("div");
           counterBadge.className = "absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-full bg-[#4A403A]/70 text-white text-[11px] font-bold backdrop-blur-xs";
@@ -880,7 +1013,6 @@
         const bodyDiv = document.createElement("div");
         bodyDiv.className = "p-3.5";
 
-        // 暱稱與時間列
         const metaRow = document.createElement("div");
         metaRow.className = "flex items-center justify-between gap-2 mb-1.5";
 
@@ -896,7 +1028,6 @@
         metaRow.appendChild(timeSpan);
         bodyDiv.appendChild(metaRow);
 
-        // 心情留言
         const captionP = document.createElement("p");
         captionP.className = "text-sm font-medium text-[#4A403A] leading-snug break-words";
         captionP.textContent = item.caption || "在這裡打卡！";
@@ -936,11 +1067,9 @@
 
         container.appendChild(bodyDiv);
 
-        // 嚴格要求：切換照片時呼叫 popup.setContent() 更新，不替換 outerHTML
         popup.setContent(container);
       };
 
-      // 每 2.5 秒自動輪播切換
       const restartAutoPlay = () => {
         clearPopupCarouselTimer();
         if (items.length > 1) {
